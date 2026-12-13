@@ -22,9 +22,8 @@ func NewOpenAICompatibleChatModel(ctx context.Context, instance *entity.ModelIns
 	conn := instance.Connection.BaseConnInfo
 
 	cfg := &einoOpenAI.ChatModelConfig{
-		Model:     conn.Model,
-		APIKey:    conn.APIKey,
-		MaxTokens: gptr.Of(4096),
+		Model:  conn.Model,
+		APIKey: conn.APIKey,
 		ResponseFormat: &einoOpenAI.ChatCompletionResponseFormat{
 			Type: einoOpenAI.ChatCompletionResponseFormatTypeText,
 		},
@@ -45,7 +44,28 @@ func NewOpenAICompatibleChatModel(ctx context.Context, instance *entity.ModelIns
 	// Apply ThinkingLevel via OpenAI's ReasoningEffort config field.
 	applyThinkingToOpenAIConfig(cfg, params, instance)
 
-	return einoOpenAI.NewChatModel(ctx, cfg)
+	chatModel, err := einoOpenAI.NewChatModel(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	// Wrap with InlineThinkingExtractor to handle vLLM/Qwen models that
+	// embed thinking content in the content field instead of reasoning_content.
+	// This is transparent to the caller and works for all OpenAI-compatible APIs.
+	if needInlineThinkingExtraction(provider) {
+		return NewInlineThinkingExtractor(chatModel), nil
+	}
+
+	return chatModel, nil
+}
+
+func needInlineThinkingExtraction(provider *entity.ModelProvider) bool {
+	switch provider.ModelClass {
+	case entity.ModelClass_GPT, entity.ModelClass_Claude:
+		return false
+	default:
+		return true
+	}
 }
 
 func applyParamsToOpenAIChatModelConfig(cfg *einoOpenAI.ChatModelConfig, params *entity.LLMParams) {
