@@ -3,7 +3,6 @@ package skills
 import (
 	"context"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -218,28 +217,6 @@ func (l *Loader) LoadSkillContent(_ context.Context, skill *Skill) (string, erro
 	return content, nil
 }
 
-// ListSkills returns a formatted list of available skills.
-func (l *Loader) ListSkills(ctx context.Context) (string, error) {
-	metadata, err := l.LoadMetadataOnly(ctx)
-	if err != nil {
-		return "", err
-	}
-
-	if len(metadata) == 0 {
-		return "No skills found.", nil
-	}
-
-	var sb strings.Builder
-	sb.WriteString("Available Skills:\n\n")
-
-	for _, m := range metadata {
-		sb.WriteString(fmt.Sprintf("- %s (%s)\n", m.Name, m.Source))
-		sb.WriteString(fmt.Sprintf("  %s\n\n", truncate(m.Description, 100)))
-	}
-
-	return sb.String(), nil
-}
-
 // --- internal helpers ---
 
 func (l *Loader) loadFromDir(ctx context.Context, dir string, source SkillSource) ([]*Skill, error) {
@@ -301,6 +278,9 @@ func (l *Loader) loadMetadataFromDir(ctx context.Context, dir string, source Ski
 		metadata[fm.Name] = SkillMetadata{
 			Name:         fm.Name,
 			Description:  fm.Description,
+			Context:      fm.Context,
+			Agent:        fm.Agent,
+			Model:        fm.Model,
 			Source:       source,
 			Path:         skillPath,
 			Capabilities: fm.Capabilities,
@@ -322,62 +302,17 @@ func (l *Loader) loadSingleSkill(_ context.Context, skillPath string, source Ski
 		return nil, err
 	}
 
-	files, err := l.discoverFiles(skillPath)
-	if err != nil {
-		return nil, err
-	}
-
 	return &Skill{
 		Name:        fm.Name,
 		Description: fm.Description,
+		Context:     fm.Context,
+		Agent:       fm.Agent,
+		Model:       fm.Model,
 		Path:        skillPath,
 		Content:     content,
-		Files:       files,
 		Source:      source,
 		LoadedAt:    time.Now(),
 	}, nil
-}
-
-func (l *Loader) discoverFiles(skillPath string) ([]SkillFile, error) {
-	var files []SkillFile
-
-	err := filepath.WalkDir(skillPath, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if path == skillPath || d.IsDir() || d.Name() == SkillFileName {
-			return nil
-		}
-
-		relPath, _ := filepath.Rel(skillPath, path)
-		files = append(files, SkillFile{
-			RelPath: relPath,
-			AbsPath: path,
-			Type:    determineFileType(relPath),
-		})
-
-		return nil
-	})
-
-	return files, err
-}
-
-func determineFileType(relPath string) FileType {
-	parts := strings.Split(relPath, string(filepath.Separator))
-	if len(parts) == 0 {
-		return FileTypeOther
-	}
-
-	switch parts[0] {
-	case "scripts":
-		return FileTypeScript
-	case "references":
-		return FileTypeReference
-	case "assets":
-		return FileTypeAsset
-	default:
-		return FileTypeOther
-	}
 }
 
 func expandPath(path string) string {
@@ -389,11 +324,4 @@ func expandPath(path string) string {
 		return filepath.Join(home, path[2:])
 	}
 	return path
-}
-
-func truncate(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen-3] + "..."
 }

@@ -95,14 +95,14 @@ func (p *diagnosticsPlugin) Init(api plugin.PluginAPI) error {
 	api.RegisterHook(plugin.HookAfterGenerate, p.onAfterGenerate)
 
 	// Register the collector as a background service.
-	api.RegisterService(plugin.ServiceDefinition{
+	api.RegisterBackgroundService(plugin.ServiceDefinition{
 		Name:  "diagnostics-collector",
 		Start: p.startCollector,
 		Stop:  p.stopCollector,
 	})
 
 	// Register the tracer as a background service.
-	api.RegisterService(plugin.ServiceDefinition{
+	api.RegisterBackgroundService(plugin.ServiceDefinition{
 		Name:  "diagnostics-tracer",
 		Start: p.startTracer,
 		Stop:  p.stopTracer,

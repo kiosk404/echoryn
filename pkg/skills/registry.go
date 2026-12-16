@@ -3,7 +3,6 @@ package skills
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 
 	"github.com/kiosk404/echoryn/pkg/logger"
@@ -140,72 +139,6 @@ func (r *Registry) GetMetadata() []SkillMetadata {
 	return r.metadata
 }
 
-// FindMatchingSkill finds a skill that matches the given query using keyword scoring.
-func (r *Registry) FindMatchingSkill(query string) *SkillMetadata {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	query = strings.ToLower(query)
-	var bestMatch *SkillMetadata
-	bestScore := 0
-
-	for i := range r.metadata {
-		m := &r.metadata[i]
-		score := calculateMatchScore(query, m)
-		if score > bestScore {
-			bestScore = score
-			bestMatch = m
-		}
-	}
-
-	// Require minimum score to return a match.
-	if bestScore < 2 {
-		return nil
-	}
-
-	return bestMatch
-}
-
-// GenerateSystemPromptSection generates the <available_skills> XML section for system prompts.
-func (r *Registry) GenerateSystemPromptSection() string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	if len(r.metadata) == 0 {
-		return ""
-	}
-
-	var sb strings.Builder
-	sb.WriteString("<available_skills>\n")
-
-	for _, m := range r.metadata {
-		sb.WriteString("<skill>\n")
-		sb.WriteString(fmt.Sprintf("<name>\n%s\n</name>\n", m.Name))
-		sb.WriteString(fmt.Sprintf("<description>\n%s\n</description>\n", m.Description))
-		sb.WriteString(fmt.Sprintf("<location>\n%s/SKILL.md\n</location>\n", m.Path))
-		sb.WriteString("</skill>\n\n")
-	}
-
-	sb.WriteString("</available_skills>\n")
-
-	return sb.String()
-}
-
-// GenerateSkillsInstructions generates the <skills_instructions> XML section.
-func (r *Registry) GenerateSkillsInstructions() string {
-	return `<skills_instructions>
-When a task matches one of the available skills, follow these steps:
-
-1. **Discovery**: Check <available_skills> to see if any skill matches the current task
-2. **Load Instructions**: Use the view_skill tool to load the full SKILL.md content
-3. **Follow Instructions**: Execute the task according to the loaded skill instructions
-4. **Reference Files**: If the skill includes scripts/, references/, or assets/, load them as needed
-
-Skills provide specialized workflows and domain knowledge. Always prefer using a relevant skill over improvising when one is available.
-</skills_instructions>
-`
-}
-
 // Reload refreshes the registry with updated skills from disk.
 func (r *Registry) Reload(ctx context.Context) error {
 	return r.Initialize(ctx)
@@ -216,39 +149,4 @@ func (r *Registry) Count() int {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return len(r.metadata)
-}
-
-// Names returns all registered skill names.
-func (r *Registry) Names() []string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	names := make([]string, len(r.metadata))
-	for i, m := range r.metadata {
-		names[i] = m.Name
-	}
-	return names
-}
-
-// --- internal helpers ---
-
-func calculateMatchScore(query string, m *SkillMetadata) int {
-	score := 0
-	queryWords := strings.Fields(query)
-
-	name := strings.ToLower(m.Name)
-	for _, word := range queryWords {
-		if strings.Contains(name, word) {
-			score += 3 // name match is weighted higher
-		}
-	}
-
-	desc := strings.ToLower(m.Description)
-	for _, word := range queryWords {
-		if len(word) > 2 && strings.Contains(desc, word) {
-			score += 1
-		}
-	}
-
-	return score
 }

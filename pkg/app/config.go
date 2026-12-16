@@ -15,6 +15,10 @@ import (
 
 const configFlagName = "config"
 
+// configDirEnv mirrors internal/hivemind/config.ConfigDirEnv so the JSON config
+// loader and the manifest loader agree on the config directory.
+const configDirEnv = "ECHORYN_CONFIG_DIR"
+
 var cfgFile string
 
 // nolint: gochecknoinits
@@ -37,10 +41,29 @@ func addConfigFlag(basename string, fs *pflag.FlagSet) {
 			viper.SetConfigFile(cfgFile)
 		} else {
 			// Config file search order:
-			// 1. <data-dir>/.echoryn  (if --data-dir is set)
-			// 2. ~/.echoryn           (default state directory)
-			// 3. .conf                (project conf directory)
-			// 4. /etc/echoryn         (system-wide)
+			// 0. --config-dir / $ECHORYN_CONFIG_DIR (highest priority)
+			// 1. <exe-dir>/conf, <exe-dir>/../conf (deployment, CWD-independent)
+			// 2. <data-dir>/.echoryn  (if --data-dir is set)
+			// 3. ~/.echoryn           (default state directory)
+			// 4. ./conf               (project conf directory)
+			// 5. /etc/echoryn         (system-wide)
+
+			// 0. Explicit config dir: the single knob shared with the manifest.
+			configDir, _ := fs.GetString("config-dir")
+			if configDir == "" {
+				configDir = os.Getenv(configDirEnv)
+			}
+			if configDir != "" {
+				if abs, err := filepath.Abs(configDir); err == nil {
+					configDir = abs
+				}
+				viper.AddConfigPath(configDir)
+			} else if exe, err := os.Executable(); err == nil {
+				// 1. Executable-relative conf so the binary starts from any CWD.
+				exeDir := filepath.Dir(exe)
+				viper.AddConfigPath(filepath.Join(exeDir, "conf"))
+				viper.AddConfigPath(filepath.Join(exeDir, "..", "conf"))
+			}
 
 			// Read --data-dir from parsed flags (available in OnInitialize)
 			dataDir, _ := fs.GetString("data-dir")

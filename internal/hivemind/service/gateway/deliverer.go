@@ -6,7 +6,9 @@ import (
 	"strings"
 
 	"github.com/cloudwego/eino/schema"
+	loopcontract "github.com/kiosk404/echoryn/internal/hivemind/kernel/contracts/loop"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/entity"
+	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/service/runtime"
 	"github.com/kiosk404/echoryn/pkg/logger"
 )
 
@@ -30,11 +32,11 @@ func (d *Deliverer) DeliverTrigger(ctx context.Context, sessionID string, sr *sc
 		logger.Debug("[Gateway] DeliverTrigger: sessionID %q is not an IM session, skipping", sessionID)
 		return
 	}
-	d.deliver(ctx, channelID, chatID, nil, sr)
+	d.deliver(ctx, channelID, chatID, nil, runtime.NewContractStream(sr))
 }
 
-// Deliver consumes the AgentEvent stream and sends the response to the IM platform.
-func (d *Deliverer) Deliver(ctx context.Context, msg *InboundMessage, sr *schema.StreamReader[*entity.AgentEvent]) {
+// Deliver consumes the loop DTO stream and sends the response to the IM platform.
+func (d *Deliverer) Deliver(ctx context.Context, msg *InboundMessage, sr loopcontract.Stream) {
 	if sr == nil || msg == nil {
 		return
 	}
@@ -44,7 +46,7 @@ func (d *Deliverer) Deliver(ctx context.Context, msg *InboundMessage, sr *schema
 
 // deliver is the core implementation that consumes an AgentEvent stream
 // and sends the accumulated response to the IM channel.
-func (d *Deliverer) deliver(ctx context.Context, channelID, chatID string, opts *SendOptions, sr *schema.StreamReader[*entity.AgentEvent]) {
+func (d *Deliverer) deliver(ctx context.Context, channelID, chatID string, opts *SendOptions, sr loopcontract.Stream) {
 	if sr == nil {
 		return
 	}
@@ -82,7 +84,7 @@ func (d *Deliverer) deliver(ctx context.Context, channelID, chatID string, opts 
 }
 
 // consumeStream reads all events from the stream and returns the accumulated text.
-func consumeStream(sr *schema.StreamReader[*entity.AgentEvent]) (text string, hasError bool, errorMsg string) {
+func consumeStream(sr loopcontract.Stream) (text string, hasError bool, errorMsg string) {
 	var buf strings.Builder
 	for {
 		event, err := sr.Recv()
@@ -94,11 +96,11 @@ func consumeStream(sr *schema.StreamReader[*entity.AgentEvent]) (text string, ha
 		}
 
 		switch event.Type {
-		case entity.EventTextDelta:
+		case loopcontract.EventTextDelta:
 			buf.WriteString(event.Delta)
-		case entity.EventError:
+		case loopcontract.EventError:
 			return buf.String(), true, event.Error
-		case entity.EventToolCallStart:
+		case loopcontract.EventToolCallStart:
 			if event.ToolCall != nil {
 				logger.Debug("[Gateway] tool call: %s", event.ToolCall.Name)
 			}

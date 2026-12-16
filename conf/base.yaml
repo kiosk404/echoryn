@@ -1,0 +1,49 @@
+version: 1
+
+# Kernel boot tree. Ordering and enable/disable are driven by provides/requires,
+# NOT by the order of entries here. See spec/01-target-architecture.md §5.
+#
+# Each entry maps to a compile-time plugin registered in internal/pkg/pluginreg.
+plugins:
+  - id: infrastructure
+    name: infrastructure
+    provides: [infrastructure]
+
+  - id: golem
+    name: golem
+    provides: [golem, grpc]
+    requires: [infrastructure]
+
+  - id: llm
+    name: llm
+    provides: [llm, llm.models]
+    requires: [infrastructure]
+
+  - id: mcp
+    name: mcp
+    provides: [mcp]
+    requires: [infrastructure]
+
+  # Plugin framework owns the tool registry; extracted ahead of loop/agents so
+  # both can depend on it without importing each other.
+  - id: plugin-framework
+    name: plugin-framework
+    provides: [plugin-framework, tools]
+    requires: [llm]
+
+  # Loop owns the storage layer + execution engine and publishes them as
+  # services; agents becomes a consumer of loop.runtime.
+  - id: loop
+    name: loop
+    provides: [loop, loop.runtime, loop.service, sessions, agents-store, runs, subagents, session-scopes, session.reader, agent-hub, model-hub]
+    requires: [llm, plugin-framework, mcp]
+
+  - id: agents
+    name: agents
+    provides: [agents]
+    requires: [loop.runtime, llm, plugin-framework, mcp]
+
+  - id: plugin-lifecycle
+    name: plugin-lifecycle
+    provides: [team, team.template, team.bus, team.publisher, channel]
+    requires: [agents]

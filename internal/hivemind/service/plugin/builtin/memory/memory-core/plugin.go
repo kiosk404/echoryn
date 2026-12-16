@@ -354,18 +354,29 @@ func (p *memoryCorePlugin) llmExtractMemories(
 
 // getChatModel retrieves the default chat model from the runtime API.
 func (p *memoryCorePlugin) getChatModel(ctx context.Context) (einoModel.BaseChatModel, error) {
-	if p.handle == nil {
-		return nil, fmt.Errorf("no handle available")
-	}
-	runtimeAPI := p.handle.RuntimeAPI()
-	if runtimeAPI == nil {
-		return nil, fmt.Errorf("no runtime API available")
-	}
-	mm := runtimeAPI.ModelManager()
+	mm := p.modelManager()
 	if mm == nil {
 		return nil, fmt.Errorf("no model manager available")
 	}
 	return mm.GetDefaultChatModel(ctx)
+}
+
+// modelManager resolves the model manager, preferring the kernel service
+// registry and falling back to the deprecated RuntimeAPI accessor.
+func (p *memoryCorePlugin) modelManager() plugin.ModelManager {
+	if p.handle == nil {
+		return nil
+	}
+	runtimeAPI := p.handle.RuntimeAPI()
+	if runtimeAPI == nil {
+		return nil
+	}
+	if v, ok := runtimeAPI.Context().Service("llm.models"); ok {
+		if mm, ok := v.(plugin.ModelManager); ok {
+			return mm
+		}
+	}
+	return runtimeAPI.ModelManager()
 }
 
 // --- Tool Handlers ---

@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 	"github.com/google/uuid"
+	"github.com/kiosk404/echoryn/internal/hivemind/runtime/sessionlog"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/entity"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/repo"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/service/runtime/agentflow"
@@ -85,13 +88,17 @@ type AgentRunner struct {
 	llmModule       *llm.Module
 	pluginFramework *plugin.Framework
 	mcpManager      mcp.Manager
-	turnExecutor    *TurnExecutor
+	engine          turnEngine
 	contextBuilder  *ContextBuilder
 	windowGuard     *ContextWindowGuard
 	compactor       *Compactor
 	loopDetectCfg   toolloop.Config
 	toolPolicy      *plugin.ToolPolicyPipeline
 	runTimeout      time.Duration
+
+	// sessionLogDir is where the dual-write sessionlog JSONL files live.
+	// Empty disables journaling.
+	sessionLogDir string
 
 	// subAgentMgr provides access to the Announcer for
 	// Active Run tracking (MarkRunActive/Idle) and pending queue draining.
@@ -148,6 +155,18 @@ type AgentRunnerConfig struct {
 	// Convention prompt files (SOUL.md, IDENTITY.md, AGENTS.md, prompts/*.md)
 	// are read directly from this directory.
 	WorkspaceDir string
+
+	// SessionLogDir enables the sessionlog dual-write when non-empty. The
+	// legacy Session.Messages path remains the source of truth during this phase.
+	SessionLogDir string
+
+	// LoopEngine selects the turn execution engine: "adk" (default) or
+	// "agentloop" (event-sourced preview).
+	LoopEngine string
+
+	// AgentLoopMaxSteps bounds tool rounds for the agentloop engine. Zero uses
+	// the loop default.
+	AgentLoopMaxSteps int
 
 	// ToolsOptions holds tool-level policy configuration (profile, allow/deny, per-provider rules).
 	// Applied to every agent turn via the ToolPolicyPipeline.
@@ -214,6 +233,16 @@ func NewAgentRunner(
 	flowBuilder := agentflow.NewAgentFlowBuilder()
 	turnExecutor := NewTurnExecutor(flowBuilder, llmModule.Fallback, contextBuilder, cfg.MaxRetries)
 
+	var engine turnEngine = &adkEngine{exec: turnExecutor}
+	if strings.EqualFold(cfg.LoopEngine, "agentloop") {
+		if llmModule == nil || llmModule.Fallback == nil {
+			logger.Warn("[AgentRunner] agentloop engine requested but the LLM fallback executor is unavailable; using ADK")
+		} else {
+			engine = &agentloopEngine{fallbackExec: llmModule.Fallback, maxSteps: cfg.AgentLoopMaxSteps}
+			logger.Info("[AgentRunner] using agentloop engine (preview: MCP tools, skills middleware and steer are not supported yet)")
+		}
+	}
+
 	// Build the 6-layer ToolPolicyPipeline from ToolsOptions config.
 	// This replaces the hardcoded subagent.FilterDeniedTools with a unified,
 	// configurable policy pipeline (Profile → Provider → Global → Agent → Channel → SubAgent).
@@ -226,13 +255,14 @@ func NewAgentRunner(
 		llmModule:       llmModule,
 		pluginFramework: pluginFramework,
 		mcpManager:      mcpManager,
-		turnExecutor:    turnExecutor,
+		engine:          engine,
 		contextBuilder:  contextBuilder,
 		windowGuard:     windowGuard,
 		compactor:       compactor,
 		loopDetectCfg:   loopCfg,
 		toolPolicy:      toolPolicy,
 		runTimeout:      cfg.RunTimeout,
+		sessionLogDir:   cfg.SessionLogDir,
 		activeRuns:      make(map[string]*AbortController),
 		sessionActors:   newSessionActorPool(),
 	}
@@ -492,6 +522,12 @@ func (r *AgentRunner) executeRun(
 	// session/run via ParentSessionIDFromContext / ParentRunIDFromContext.
 	ctx = WithParentContext(ctx, session.ID, run.ID)
 
+	// Dual-write the conversation into an append-only sessionlog so the new
+	// event-sourced representation can be reconciled with Session.Messages
+	// before traffic is switched. Nil-safe when journaling is disabled.
+	journal := openSessionJournal(r.sessionLogDir, session.ID, session.Messages)
+	journal.beginTurn(userInput, isTrigger)
+
 	// Mark this session as having an active run and get the steer channel.
 	// This enables the SessionController to use the correct delivery path
 	// (steer/pending) for sub-agent announcements that arrive during this run.
@@ -565,17 +601,27 @@ func (r *AgentRunner) executeRun(
 	// Each run gets its own detector with a fresh sliding window.
 	loopDetector := toolloop.NewDetector(r.loopDetectCfg)
 
+	// Collect ADK middlewares contributed by plugins (e.g. the skills
+	// middleware backed by adk/middlewares/skill). The ADK agent applies them
+	// on every ChatModel/tool round of this turn.
+	var adkMiddlewares []adk.ChatModelAgentMiddleware
+	if r.pluginFramework != nil {
+		adkMiddlewares = r.pluginFramework.ADKMiddlewares(ctx)
+	}
+
 	// Execute the turn.
-	result, err := r.turnExecutor.Execute(ctx, &TurnRequest{
+	result, err := r.engine.Execute(ctx, &TurnRequest{
 		Agent:        agent,
 		Messages:     messages,
 		Tools:        tools,
+		ToolDefs:     filteredDefs,
 		LoopDetector: loopDetector,
 		EventWriter:  sw,
 		Session:      session,
 		WindowInfo:   windowInfo,
 		Compactor:    r.compactor,
 		SteerCh:      steerCh,
+		Middlewares:  adkMiddlewares,
 	}, abort)
 
 	if err != nil {
@@ -590,6 +636,15 @@ func (r *AgentRunner) executeRun(
 
 		r.fireAgentEnd(ctx, agent, session, run)
 		_ = r.runRepo.Update(ctx, run)
+
+		reason := sessionlog.ReasonError
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			reason = sessionlog.ReasonAborted
+		}
+		journal.recordAttempt(err)
+		journal.endTurn(reason)
+		// Do not persist: the legacy path does not commit this turn either, so
+		// the on-disk journal must stay at the last successfully persisted turn.
 		return
 	}
 
@@ -626,12 +681,16 @@ func (r *AgentRunner) executeRun(
 		session.AppendMessage(entity.NewUserMessage(userInput))
 	}
 	if len(result.IntermediateMessages) > 0 {
-		session.AppendMessages(FromSchemaMessages(result.IntermediateMessages))
+		intermediate := FromSchemaMessages(result.IntermediateMessages)
+		session.AppendMessages(intermediate)
+		journal.recordMessages(intermediate)
 		logger.InfoX(pkg.ModuleName, "[AgentRunner] persisted %d intermediate messages (tool_calls + tool_results) to session %s",
 			len(result.IntermediateMessages), session.ID)
 	}
 	if len(result.SteerMessages) > 0 {
-		session.AppendMessages(FromSchemaMessages(result.SteerMessages))
+		steer := FromSchemaMessages(result.SteerMessages)
+		session.AppendMessages(steer)
+		journal.recordMessages(steer)
 		logger.InfoX(pkg.ModuleName, "[AgentRunner] persisted %d steer messages (sub-agent results) to session %s",
 			len(result.SteerMessages), session.ID)
 	}
@@ -645,6 +704,7 @@ func (r *AgentRunner) executeRun(
 		if len(pending) > 0 {
 			pendingMsgs := subagent.FormatAnnouncementsAsMessages(pending)
 			session.AppendMessages(pendingMsgs)
+			journal.recordMessages(pendingMsgs)
 			logger.InfoX(pkg.ModuleName, "[AgentRunner] consumed %d pending announcements for session %s",
 				len(pending), session.ID)
 		}
@@ -652,8 +712,25 @@ func (r *AgentRunner) executeRun(
 
 	session.AppendMessage(entity.NewAssistantMessage(finalContent))
 	session.AddUsage(result.Usage)
+	journal.recordAssistant(finalContent, result.ModelRef.String(), result.Usage)
+	sessionPersisted := true
 	if err := r.sessionRepo.Update(ctx, session); err != nil {
+		sessionPersisted = false
 		logger.Warn("[AgentRunner] failed to persist session %s: %v", session.ID, err)
+	}
+
+	// Reconcile the dual-written log with Session.Messages. A mismatch is
+	// diagnostic only during the migration phase.
+	if journal != nil {
+		journal.endTurn(sessionlog.ReasonCompleted)
+		if recErr := journal.reconcile(session.Messages); recErr != nil {
+			logger.Warn("[AgentRunner] sessionlog mismatch for session %s: %v", session.ID, recErr)
+		} else {
+			logger.DebugX(pkg.ModuleName, "[AgentRunner] sessionlog reconciled session %s", session.ID)
+		}
+		if sessionPersisted {
+			journal.persist()
+		}
 	}
 
 	// Persist: update run.

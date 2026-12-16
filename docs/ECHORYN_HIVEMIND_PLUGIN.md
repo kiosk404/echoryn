@@ -416,7 +416,7 @@ context_compaction_total、agent_toolloop_detected_total
 
 **功能**：三源加载 Skills (Project > Hivemind > Golem) 在系统提示词中区分两类 Skills 语义：
 
-- **Hivemind Skills** (`~/.echoryn/skills/`): 全局决策知识和工作流指导，帮助 Agent 理解系统能力并规划任务，Agent 通过 `list_skills` / `view_skills` 加载后，参考其中的指令和工作流决策，具体执行方式由 Skill 内容指导（可能是调用工具、编排 Golem、或直接 LLM 推理）
+- **Hivemind Skills** (`~/.echoryn/skills/`): 全局决策知识和工作流指导，帮助 Agent 理解系统能力并规划任务，Agent 通过 `view_skill`（eino ADK skills middleware）加载后，参考其中的指令和工作流决策，具体执行方式由 Skill 内容指导（可能是调用工具、编排 Golem、或直接 LLM 推理）
 - **Golem Skills** (`~/.echoryn/golem/skills`): 本地执行能力，描述特定 Golem 节点可直接执行的任务。由 Golem 上报，驱动 Scheduler 节点选择，Agent 通过 `cluster_execute_skill` / `cluster_dispatch_task` 调度执行
 
 
@@ -474,16 +474,19 @@ context_compaction_total、agent_toolloop_detected_total
 
 ```go
 type PluginAPI interface {
-    RegisterTool(def ToolDefinition) error
+    Context() kernel.Context   // 内核上下文（Service/On/Emit），按插件隔离
+    RegisterTool(tool ToolDefinition)
     RegisterCLI(registrar CLIRegistrar)
     RegisterHook(event HookEvent, handler HookHandler)
-    RegisterService(def ServiceDefinition)
+    RegisterBackgroundService(def ServiceDefinition)
 }
 ```
 
 插件在 `Init(api)` 阶段通过此 API 命令式注册能力。与声明式接口探测 (ToolProvider/HookProvider) 互补：
 - **命令式**: 适合条件注册（根据配置决定是否注册某工具）
 - **声明式**: 适合无条件注册（简化代码）
+
+> `Context()` 是显式访问器而非内嵌 `kernel.Context`：插件只做"查服务/订阅事件"，不应持有 `Provide` / `Close` 这类所有者方法。`Context()` 返回的是该插件的 child scope，插件卸载时其注册随之回滚。
 
 ---
 

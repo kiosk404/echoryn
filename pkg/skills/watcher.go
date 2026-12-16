@@ -25,19 +25,8 @@ type Watcher struct {
 	running  bool
 }
 
-// WatcherOption configures the Watcher.
-type WatcherOption func(watcher *Watcher)
-
-// WithDebounce sets the debounce duration for batching rapid file changes.
-// Default 100ms.
-func WithDebounce(d time.Duration) WatcherOption {
-	return func(w *Watcher) {
-		w.debounce = d
-	}
-}
-
 // NewWatcher creates a new file system watcher for skill directories.
-func NewWatcher(registry *Registry, dirs []string, opts ...WatcherOption) (*Watcher, error) {
+func NewWatcher(registry *Registry, dirs []string) (*Watcher, error) {
 	fsWatcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create fsnotify watcher: %w", err)
@@ -50,10 +39,6 @@ func NewWatcher(registry *Registry, dirs []string, opts ...WatcherOption) (*Watc
 		debounce: 100 * time.Millisecond,
 		stopCh:   make(chan struct{}),
 		doneCh:   make(chan struct{}),
-	}
-
-	for _, opt := range opts {
-		opt(w)
 	}
 
 	return w, nil
@@ -115,55 +100,50 @@ func (w *Watcher) addDirRecursive(dir string) error {
 	})
 }
 
+// run consumes fsnotify events until the context is cancelled or Stop is
+// called, debouncing bursts of SKILL.md writes into a single reload.
 func (w *Watcher) run(ctx context.Context) {
-	defer close(w.doneCh)
+	// timer is created lazily on the first relevant event and reset on every
+	// following one. A nil timer means no reload is pending.
+	var timer *time.Timer
 
-	var (
-		timer   *time.Timer
-		timerCh <-chan time.Time
-		pending bool
-	)
+	// Release resources on every exit path, including closed channels.
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+		_ = w.watcher.Close()
+		close(w.doneCh)
+	}()
 
 	for {
+		// A nil channel blocks forever, so the debounce case is only selected
+		// while a reload is pending.
+		var debounceC <-chan time.Time
+		if timer != nil {
+			debounceC = timer.C
+		}
+
 		select {
 		case <-ctx.Done():
-			w.cleanup(timer)
 			return
 
 		case <-w.stopCh:
-			w.cleanup(timer)
 			return
 
 		case event, ok := <-w.watcher.Events:
 			if !ok {
 				return
 			}
-
-			// Only react to SKILL.md changes.
-			if filepath.Base(event.Name) != SkillFileName {
-				// But watch for new directories.
-				if event.Has(fsnotify.Create) {
-					if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
-						_ = w.watcher.Add(event.Name)
-					}
-				}
+			if !w.handleEvent(event) {
 				continue
 			}
-
-			// Debounce: reset timer on each event.
 			if timer == nil {
 				timer = time.NewTimer(w.debounce)
-				timerCh = timer.C
 			} else {
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
+				// Go 1.23+ timer semantics: Reset is safe without draining.
 				timer.Reset(w.debounce)
 			}
-			pending = true
 
 		case err, ok := <-w.watcher.Errors:
 			if !ok {
@@ -171,15 +151,37 @@ func (w *Watcher) run(ctx context.Context) {
 			}
 			logger.ErrorX(logModule, "watcher error: %v", err)
 
-		case <-timerCh:
-			if pending {
-				w.triggerReload(ctx)
-				pending = false
-			}
+		case <-debounceC:
+			w.triggerReload(ctx)
 			timer = nil
-			timerCh = nil
 		}
 	}
+}
+
+// handleEvent keeps the watch set in sync with the file system and reports
+// whether the event should trigger a skill reload.
+func (w *Watcher) handleEvent(event fsnotify.Event) bool {
+	// Only SKILL.md changes affect the catalog.
+	if filepath.Base(event.Name) == SkillFileName {
+		return true
+	}
+
+	// Watch directories created after startup recursively, so a skill dropped
+	// in as a whole tree (scripts/, references/, ...) is observed.
+	if event.Has(fsnotify.Create) {
+		if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
+			if err := w.addDirRecursive(event.Name); err != nil {
+				logger.WarnX(logModule, "could not watch %s: %v", event.Name, err)
+			}
+			// Files copied into the new directory may predate the watch above,
+			// so a SKILL.md inside it might not produce its own event.
+			if _, err := os.Stat(filepath.Join(event.Name, SkillFileName)); err == nil {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 func (w *Watcher) triggerReload(ctx context.Context) {
@@ -189,11 +191,4 @@ func (w *Watcher) triggerReload(ctx context.Context) {
 	} else {
 		logger.InfoX(logModule, "reloaded %d skill(s)", w.registry.Count())
 	}
-}
-
-func (w *Watcher) cleanup(timer *time.Timer) {
-	if timer != nil {
-		timer.Stop()
-	}
-	w.watcher.Close()
 }

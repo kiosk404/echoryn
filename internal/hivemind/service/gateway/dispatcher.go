@@ -4,10 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/cloudwego/eino/schema"
-	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/entity"
+	loopcontract "github.com/kiosk404/echoryn/internal/hivemind/kernel/contracts/loop"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/service"
-	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/service/runtime"
 	"github.com/kiosk404/echoryn/pkg/logger"
 )
 
@@ -75,7 +73,7 @@ func (d *Dispatcher) HandleMessage(ctx context.Context, msg *InboundMessage) err
 	}
 
 	// 3. Invoke AgentService.Run().
-	streamReader, err := d.agentSvc.Run(ctx, &runtime.RunRequest{
+	streamReader, err := d.agentSvc.Run(ctx, loopcontract.RunRequest{
 		AgentID:   agentID,
 		SessionID: sessionID,
 		Input:     msg.Text,
@@ -111,7 +109,7 @@ func (d *Dispatcher) resolveAgentID(channelID string) string {
 
 // consumeAndDeliver reads the AgentEvent stream and sends the accumulated
 // response back to the IM platform. After delivery, removes the working reaction.
-func (d *Dispatcher) consumeAndDeliver(ctx context.Context, msg *InboundMessage, sr *schema.StreamReader[*entity.AgentEvent], reactionMsgID, reactionID string) {
+func (d *Dispatcher) consumeAndDeliver(ctx context.Context, msg *InboundMessage, sr loopcontract.Stream, reactionMsgID, reactionID string) {
 	deliverer := NewDeliverer(d.channelManager)
 	deliverer.Deliver(ctx, msg, sr)
 

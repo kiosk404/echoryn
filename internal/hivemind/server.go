@@ -6,9 +6,12 @@ import (
 	"log"
 
 	"github.com/kiosk404/echoryn/internal/hivemind/config"
+	"github.com/kiosk404/echoryn/internal/hivemind/kernel"
+	"github.com/kiosk404/echoryn/internal/hivemind/kernel/contracts"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/agents"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/gateway"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/golem"
+	"github.com/kiosk404/echoryn/internal/hivemind/service/golem/registry"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/llm"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/mcp"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/messagebus"
@@ -19,13 +22,16 @@ import (
 	"github.com/kiosk404/echoryn/pkg/logger"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/reflection"
-	"github.com/kiosk404/echoryn/internal/hivemind/service/golem/registry"
 )
 
 type apiServer struct {
 	gs               *shutdown.GracefulShutdown
 	gRPCAPIServer    *genericapiserver.GRPCAPIServer
 	genericAPIServer *genericapiserver.GenericAPIServer
+
+	// kernelApp is non-nil when booted through kernel.Boot; used to close the
+	// root scope on shutdown.
+	kernelApp *kernel.App
 
 	pluginFramework *plugin.Framework
 	llmModule       *llm.Module
@@ -75,36 +81,109 @@ func (c *completedExtraConfig) New(extraOpts ...grpc.ServerOption) (*genericapis
 	return genericapiserver.NewGRPCAPIServer(grpcServer, c.Addr), nil
 }
 
+// createAPIServer boots the server through the kernel plugin tree.
 func createAPIServer(cfg *config.Config) (*apiServer, error) {
-	deps := &Dependencies{Config: cfg}
+	return createAPIServerKernel(cfg)
+}
 
-	chain := InitializerChain{
-		InitInfrastructure(cfg),
-		InitGolem(),
-		InitLLM(),
-		InitMCP(),
-		InitAgents(),
-		InitPluginLifecycle(),
-	}
-
-	if err := chain.Run(context.Background(), deps); err != nil {
+// apiServerFromContext assembles the apiServer by resolving each module from the
+// kernel service registry. There is no Dependencies struct.
+func apiServerFromContext(ctx kernel.Context, app *kernel.App) (*apiServer, error) {
+	gs, err := resolveShutdown(ctx)
+	if err != nil {
 		return nil, err
 	}
-	return &apiServer{
-		gs:                  deps.Shutdown,
-		genericAPIServer:    deps.GenericServer,
-		gRPCAPIServer:       deps.GRPCServer,
-		llmModule:           deps.LLM,
-		pluginFramework:     deps.Plugin,
-		mcpModule:           deps.MCP,
-		agentsModule:        deps.Agents,
-		golemModule:         deps.Golem,
-		channelManager:      deps.ChannelManager,
-		teamOrchestrator:    deps.TeamOrchestrator,
-		teamTemplateService: deps.TeamTemplateService,
-		teamMessageBus:      deps.TeamMessageBus,
-		teamPublisher:       deps.TeamPublisher,
-	}, nil
+	genericServer, err := resolveGenericServer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	grpcServer, err := resolveGRPCServer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pf, err := resolvePluginFramework(ctx)
+	if err != nil {
+		return nil, err
+	}
+	llmModule, err := resolveLLM(ctx)
+	if err != nil {
+		return nil, err
+	}
+	agentsModule, err := resolveAgents(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	s := &apiServer{
+		gs:               gs,
+		genericAPIServer: genericServer,
+		gRPCAPIServer:    grpcServer,
+		kernelApp:        app,
+		llmModule:        llmModule,
+		pluginFramework:  pf,
+		agentsModule:     agentsModule,
+	}
+
+	// Optional services (may be absent when a subsystem is disabled).
+	if v, ok := ctx.Service(contracts.MCP); ok {
+		s.mcpModule, _ = v.(*mcp.Module)
+	}
+	if v, ok := ctx.Service(contracts.Golem); ok {
+		s.golemModule, _ = v.(*golem.Module)
+	}
+	if v, ok := ctx.Service(contracts.Channel); ok {
+		s.channelManager, _ = v.(*gateway.ChannelManager)
+	}
+	if v, ok := ctx.Service(contracts.Team); ok {
+		s.teamOrchestrator, _ = v.(team.TeamOrchestrator)
+	}
+	if v, ok := ctx.Service(contracts.TeamTemplate); ok {
+		s.teamTemplateService, _ = v.(team.TeamTemplateService)
+	}
+	if v, ok := ctx.Service(contracts.TeamBus); ok {
+		s.teamMessageBus, _ = v.(messagebus.MessageBus)
+	}
+	if v, ok := ctx.Service(contracts.TeamPublisher); ok {
+		s.teamPublisher, _ = v.(*team.ChannelTeamPublisher)
+	}
+
+	return s, nil
+}
+
+func resolveShutdown(ctx kernel.Context) (*shutdown.GracefulShutdown, error) {
+	v, ok := ctx.Service(contracts.Shutdown)
+	if !ok {
+		return nil, fmt.Errorf("service %q is not registered", contracts.Shutdown)
+	}
+	gs, ok := v.(*shutdown.GracefulShutdown)
+	if !ok {
+		return nil, fmt.Errorf("service %q has type %T, want *shutdown.GracefulShutdown", contracts.Shutdown, v)
+	}
+	return gs, nil
+}
+
+func resolveGenericServer(ctx kernel.Context) (*genericapiserver.GenericAPIServer, error) {
+	v, ok := ctx.Service(contracts.GenericServer)
+	if !ok {
+		return nil, fmt.Errorf("service %q is not registered", contracts.GenericServer)
+	}
+	gs, ok := v.(*genericapiserver.GenericAPIServer)
+	if !ok {
+		return nil, fmt.Errorf("service %q has type %T, want *genericapiserver.GenericAPIServer", contracts.GenericServer, v)
+	}
+	return gs, nil
+}
+
+func resolveGRPCServer(ctx kernel.Context) (*genericapiserver.GRPCAPIServer, error) {
+	v, ok := ctx.Service(contracts.GRPCServer)
+	if !ok {
+		return nil, fmt.Errorf("service %q is not registered", contracts.GRPCServer)
+	}
+	gs, ok := v.(*genericapiserver.GRPCAPIServer)
+	if !ok {
+		return nil, fmt.Errorf("service %q has type %T, want *genericapiserver.GRPCAPIServer", contracts.GRPCServer, v)
+	}
+	return gs, nil
 }
 
 func (s *apiServer) PrepareRun() preparedAPIServer {
@@ -153,6 +232,12 @@ func (s *apiServer) PrepareRun() preparedAPIServer {
 		if s.golemModule != nil {
 			s.golemModule.Stop(context.Background())
 		}
+		// Close the kernel root scope (undoes service/event registrations).
+		if s.kernelApp != nil {
+			if err := s.kernelApp.Shutdown(context.Background()); err != nil {
+				logger.Warn("[Hivemind] kernel app shutdown error: %v", err)
+			}
+		}
 		s.gRPCAPIServer.Stop()
 		s.genericAPIServer.Close()
 		return nil
@@ -195,3 +280,12 @@ func golemRegistryOrNil(m *golem.Module) registry.Registry {
 	}
 	return m.Registry
 }
+
+// kernelLogger adapts the package-level logger to kernel.Logger, keeping the
+// kernel package free of third-party logging dependencies.
+type kernelLogger struct{}
+
+func (kernelLogger) Debugf(format string, args ...any) { logger.Debug(format, args...) }
+func (kernelLogger) Infof(format string, args ...any)  { logger.Info(format, args...) }
+func (kernelLogger) Warnf(format string, args ...any)  { logger.Warn(format, args...) }
+func (kernelLogger) Errorf(format string, args ...any) { logger.Error(format, args...) }

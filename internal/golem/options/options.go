@@ -48,7 +48,7 @@ type Options struct {
 	// Log rotation settings.
 	LogMaxSize    int64 `json:"log-max-size" mapstructure:"log-max-size"`
 	LogMaxBackups int   `json:"log-max-backups" mapstructure:"log-max-backups"`
-	LogMaxAge     int   `json:"log-max-age" mapsturcture:"json:"log-max-age"`
+	LogMaxAge     int   `json:"log-max-age" mapstructure:"log-max-age"`
 	
 	// FileOps controls the file-operation sandbox for file_read / file_write
 	// / file_patch / file_search skills on this Golem node.

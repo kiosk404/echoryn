@@ -115,7 +115,7 @@ func (p *langfusePlugin) Name() string {
 
 // Init implements plugin.InitPlugin.
 func (p *langfusePlugin) Init(api plugin.PluginAPI) error {
-	api.RegisterService(plugin.ServiceDefinition{
+	api.RegisterBackgroundService(plugin.ServiceDefinition{
 		Name:  "langfuse-tracer",
 		Start: p.startTracer,
 		Stop:  p.stopTracer,

@@ -42,7 +42,7 @@ Hivemind ↔ Golem 使用 **gRPC** 双向通信，协议已在 `idl/golem/golem.
 | `internal/golem/app.go` | ⚠️ 骨架 | 仅初始化日志，无实际逻辑，复用 hivemind/options |
 | `conf/golem-worker.json` | ✅ 基础 | gRPC 监听配置（:11790） |
 | `internal/hivemind/service/scheduler/` | ✅ 90% | 完整的调度引擎（PriorityQueue + AI/Direct Selector + Monitor） |
-| `pkg/skills/` | ✅ 100% | Skills 基础设施包（参考 eino-skills 封装），含 SKILL.md 解析器、Loader、Registry、Watcher(fsnotify)、Eino Tool (list_skills/view_skill)、Middleware |
+| `pkg/skills/` | ✅ 100% | Skills 基础设施包（参考 eino-skills 封装），含 SKILL.md 解析器、Loader、Registry、Watcher(fsnotify)；提示词注入与 view_skill 工具由 Hivemind skills 插件通过 eino `adk/middlewares/skill` 提供 |
 
 ### 2.2 实现状态
 
@@ -192,12 +192,8 @@ pkg/skills/
 │                                   # WithHivemindSkillsDir("") 可禁用 Hivemind 源（Golem 端使用）
 ├── registry.go                     # Skill 注册中心（元数据缓存、按需加载、关键词匹配）
 ├── watcher.go                      # 热加载监听器（fsnotify + debounce，监听三个目录）
-├── tools/                          # Eino Tool 封装
-│   ├── skills.go                   # NewSkillTools() 入口
-│   ├── list_skills.go              # list_skills Tool (InvokableTool)
-│   └── view_skill.go              # view_skill Tool (InvokableTool)
-└── middleware/                     # Skills 中间件
-    └── middleware.go               # prompt 注入 + auto-detect + 便捷构造
+└── （无 tools/middleware 子包）      # 提示词注入与 view_skill 工具由 Hivemind skills 插件
+                                    # 通过 eino adk/middlewares/skill 提供
 ```
 
 **关键设计决策：**
@@ -210,7 +206,7 @@ pkg/skills/
 | Golem 端禁用 Hivemind 源 | `skills.NewLoader(skills.WithHivemindSkillsDir(""))` — Golem 端只加载 Project + Golem 两源 |
 | 渐进式披露 | `LoadMetadataOnly()` 只解析 frontmatter (~100 tokens)，`GetContent()` 按需加载全文 |
 | 热加载 | `Watcher` 基于 fsnotify + 100ms debounce，监听所有配置目录变更 → 自动 Reload |
-| Eino 集成 | `list_skills` / `view_skill` 实现 `tool.InvokableTool`，直接注入 Agent tool list |
+| Eino 集成 | Hivemind skills 插件以 `skill.Backend` 适配 Registry，经 `adk/middlewares/skill` 注入技能提示词与 `view_skill` 工具 |
 | JSON 序列化 | 使用 `pkg/utils/json`（sonic）而非标准库 |
 | 日志 | 使用 `logger.InfoX("skills", ...)` 带 module 标识 |
 

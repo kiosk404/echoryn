@@ -412,7 +412,7 @@ Team Orchestration (完整实现)
 
 
 
-#### 启动流程（InitializerChain 模式）
+#### 启动流程（kernel.Boot 插件树）
 
 ```
 NewApp("hivemind-server")
@@ -421,7 +421,8 @@ NewApp("hivemind-server")
       → createAPIServer(cfg)
         → GenericAPIServer (Gin HTTP :11789)
         → GRPCAPIServer (gRPC :11788)
-        → InitializerChain 顺序执行（internal/hivemind/initializers.go）:
+        → kernel.Boot(manifest) 按 provides/requires 拓扑序执行
+          （manifest: conf/base.yaml + profiles/<profile>.yaml + patches/*.yaml）
         │   ├─ InitInfrastructure
         │   │   ├─ Admin Token 加载/创建/持久化到 ~/.echoryn/credentials/admin_token (0o600)
         │   │   ├─ TokenManager 初始化（Bootstrap Token 管理，支持 TTL + max-usage）
@@ -430,6 +431,8 @@ NewApp("hivemind-server")
         │   ├─ InitGolem (Golem 子系统：Registry/Dispatcher/Scheduler)
         │   ├─ InitLLM (LLM Module 初始化 → 8 个 Provider)
         │   ├─ InitMCP (MCP Module 初始化 → 并发启动 MCP Server)
+        │   ├─ InitPluginFramework (插件框架 + 工具注册表)
+        │   ├─ InitLoop (存储层 + AgentRunner，发布 loop.runtime / sessions / runs 等服务)
         │   ├─ InitAgents (AgentsModule 初始化 → CRUD + Runtime)
         │   └─ InitPluginLifecycle (Plugin Framework Start 钩子)
         → PrepareRun() → Run()

@@ -48,7 +48,7 @@ var DefaultGroups = map[string][]string{
 	"group:memory":   {"search_memory", "update_memory", "list_memories"},
 	"group:cluster":  {"cluster_list_nodes", "cluster_get_node", "cluster_dispatch_task", "cluster_execute_skill"},
 	"group:team":     {"send_message", "team_create", "team_dissolve", "team_status", "team_message"},
-	"group:skills":   {"list_skills", "view_skill", "execute_skill"},
+	"group:skills":   {"view_skill"},
 	"group:subagent": {"sessions_spawn", "sessions_status"},
 }
 

@@ -101,7 +101,7 @@ func (h *NodeServiceHandler) Register(ctx context.Context, req *pb.RegisterReque
 
 			// Consume one usage.
 			if err = h.tokenManager.ConsumeToken(ctx, bt.ID); err != nil {
-				logger.Warn("[GolemNodeService] join token consume failed for %s:%w", req.NodeInfo.Id, err)
+				logger.Warn("[GolemNodeService] join token consume failed for %s: %v", req.NodeInfo.Id, err)
 			}
 		}
 	}

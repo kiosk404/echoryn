@@ -80,7 +80,7 @@ func (p *langsmithPlugin) Name() string {
 
 // Init implements plugin.InitPlugin.
 func (p *langsmithPlugin) Init(api plugin.PluginAPI) error {
-	api.RegisterService(plugin.ServiceDefinition{
+	api.RegisterBackgroundService(plugin.ServiceDefinition{
 		Name:  "langsmith-tracer",
 		Start: p.startTracer,
 		Stop:  p.stopTracer,

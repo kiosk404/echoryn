@@ -60,6 +60,27 @@ type HookProvider interface {
 	Hooks() map[HookEvent]HookHandler
 }
 
+// hookToEvent maps legacy HookEvents onto kernel event names. It is the
+// compatibility bridge that lets new-style listeners (ctx.On) observe lifecycle
+// events fired through the old HookEvent mechanism.
+var hookToEvent = map[HookEvent]string{
+	HookServerStart:      "plugin/started",
+	HookServerStop:       "plugin/stopped",
+	HookBeforeAgentStart: "agent/pre-start",
+	HookAgentEnd:         "agent/post-end",
+	HookBeforeGenerate:   "llm/pre-generate",
+	HookAfterGenerate:    "llm/post-generate",
+	HookBeforeCompaction: "compaction/pre",
+	HookAfterCompaction:  "compaction/post",
+	HookAfterTurn:        "turn/end",
+}
+
+// mapHookEvent returns the kernel event name for a legacy HookEvent, or "" when
+// the event has no kernel counterpart.
+func mapHookEvent(ev HookEvent) string {
+	return hookToEvent[ev]
+}
+
 // AfterTurnHook is a function called after each successful agent turn.
 // It receives the turn context including session, agent, and token usage info.
 //

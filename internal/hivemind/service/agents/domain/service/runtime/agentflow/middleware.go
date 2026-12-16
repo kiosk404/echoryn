@@ -17,8 +17,7 @@ import (
 //   - payloadLogger (anthropic-payload-log.ts) → ChunkLoggerMiddleware
 //
 // Unlike OpenClaw which wraps the entire stream's asyncIterator, Echoryn
-// integrates middleware into the ReplayChunkCallback's consumption loop.
-// This is more idiomatic for the Eino callback model.
+// applies middleware to each chunk consumed from the ADK assistant stream.
 
 // StreamMiddleware processes a single streaming schema.Message chunk in-flight.
 // Implementations should be lightweight and non-blocking.

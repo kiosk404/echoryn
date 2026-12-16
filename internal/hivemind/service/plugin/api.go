@@ -4,14 +4,27 @@ import (
 	"context"
 
 	"github.com/cloudwego/eino/components/model"
+	"github.com/kiosk404/echoryn/internal/hivemind/kernel"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/service/runtime/prompt"
 )
 
 // RuntimeAPI is the bridge between plugins and core runtime modules.
 // Plugins access core capabilities (LLM, Memory, etc.) through this interface.
+//
+// kernel.Context is exposed through Context() rather than embedded: embedding
+// promoted the owner-side methods (Provide/Close/Scope) into every consumer,
+// blurring the line between resolving a dependency and owning a registration.
 type RuntimeAPI interface {
+	// Context returns the kernel context used to resolve services and subscribe
+	// to events, e.g. Context().Service("llm.models"). The service registry and
+	// event bus are shared with every plugin; registrations made through this
+	// context belong to the runtime-bridge scope.
+	Context() kernel.Context
+
 	// ModelManager returns the LLM model manager for building/retrieving chat models.
 	// Return nil if the LLM module is not available.
+	//
+	// Deprecated: use Context().Service("llm.models") instead.
 	ModelManager() ModelManager
 }
 
@@ -29,17 +42,30 @@ type ModelManager interface {
 }
 
 // runtimeAPIImpl creates a RuntimeAPI with the given dependencies.
-// It implements the RuntimeAPI interface, exposing only the ModelManager.
+// It implements the RuntimeAPI interface, exposing the model manager and the
+// kernel service/event surface via Context().
 type runtimeAPIImpl struct {
+	ctx          kernel.Context
 	modelManager ModelManager
 }
 
 var _ RuntimeAPI = (*runtimeAPIImpl)(nil)
 
-// NewRuntimeAPI creates a RuntimeAPI with the given ModelManager.
+// NewRuntimeAPI creates a RuntimeAPI with the given kernel context and ModelManager.
+// ctx may be nil, in which case a fresh kernel context is created.
 // modelManager may be nil if the LLM module is not available.
-func NewRuntimeAPI(modelManager ModelManager) RuntimeAPI {
-	return &runtimeAPIImpl{modelManager: modelManager}
+func NewRuntimeAPI(ctx kernel.Context, modelManager ModelManager) RuntimeAPI {
+	if ctx == nil {
+		ctx = kernel.NewContext()
+	}
+	// Scope the bridge like the Init-time PluginAPI: a stray Close() from a
+	// plugin can only tear down this scope, never the shared root.
+	ctx = ctx.Child("runtime-api")
+	return &runtimeAPIImpl{ctx: ctx, modelManager: modelManager}
+}
+
+func (r runtimeAPIImpl) Context() kernel.Context {
+	return r.ctx
 }
 
 func (r runtimeAPIImpl) ModelManager() ModelManager {
@@ -47,11 +73,28 @@ func (r runtimeAPIImpl) ModelManager() ModelManager {
 }
 
 // PluginAPI is the registration interface given to plugins during Init().
-// Through this API, plugins register their capabilities: Tool, CLI, Hook, Service.
+// Through this API, plugins register their capabilities: Tool, CLI, Hook,
+// background Service and PromptSection.
+//
+// The kernel surface is exposed through Context() instead of an embedded
+// kernel.Context. Embedding handed every plugin the owner-side methods
+// (Provide/Close/Scope) and made "register into the plugin registry" and
+// "resolve a kernel service" look like one and the same operation; the
+// explicit accessor keeps that boundary visible at the call site. The context
+// is scoped to the plugin, so registrations made through it are rolled back
+// with the plugin.
+//
+// Transitional: the target shape (spec/01 §3.2) is Init(ctx kernel.Context)
+// with tool registration moved onto the tools service. Until that lands, this
+// interface remains the single registration surface.
 //
 // This corresponds to OpenClaw's OpenClawPluginApi with
 // registerTool(), registerCli(), registerHook/on(), registerService().
 type PluginAPI interface {
+	// Context returns the kernel context, scoped to this plugin. Use it to
+	// resolve services (Service) and subscribe to events (On/OnWaterfall).
+	Context() kernel.Context
+
 	// RegisterTool registers an Agent-callable tool.
 	RegisterTool(tool ToolDefinition)
 
@@ -61,8 +104,13 @@ type PluginAPI interface {
 	// RegisterHook registers a lifecycle event hook.
 	RegisterHook(event HookEvent, handler HookHandler)
 
-	// RegisterService registers a background service with Start/Stop lifecycle.
-	RegisterService(svc ServiceDefinition)
+	// RegisterBackgroundService registers a background service with Start/Stop
+	// lifecycle.
+	//
+	// Named "background" to distinguish it from kernel service registration
+	// (Context().Provide): this one manages a goroutine lifecycle in the plugin
+	// registry, the other contributes to the kernel service registry.
+	RegisterBackgroundService(svc ServiceDefinition)
 
 	// RegisterPromptSection registers a PromptSection into the shared Pipeline.
 	// Sections contribute to the system prompt WITHOUT occupying a tool slot.
@@ -84,6 +132,7 @@ type PluginAPI interface {
 // This follows the K8s pattern where framework internals implement the
 // public interfaces, keeping the implementation private.
 type pluginAPIImpl struct {
+	ctx            kernel.Context
 	registry       *Registry
 	pluginName     string
 	promptPipeline *prompt.Pipeline
@@ -91,12 +140,20 @@ type pluginAPIImpl struct {
 
 var _ PluginAPI = (*pluginAPIImpl)(nil)
 
-func newPluginAPI(registry *Registry, pluginName string, pipeline *prompt.Pipeline) *pluginAPIImpl {
+func newPluginAPI(ctx kernel.Context, registry *Registry, pluginName string, pipeline *prompt.Pipeline) *pluginAPIImpl {
+	if ctx == nil {
+		ctx = kernel.NewContext()
+	}
 	return &pluginAPIImpl{
+		ctx:            ctx,
 		registry:       registry,
 		pluginName:     pluginName,
 		promptPipeline: pipeline,
 	}
+}
+
+func (a *pluginAPIImpl) Context() kernel.Context {
+	return a.ctx
 }
 
 func (a *pluginAPIImpl) RegisterTool(tool ToolDefinition) {
@@ -111,7 +168,7 @@ func (a *pluginAPIImpl) RegisterHook(event HookEvent, handler HookHandler) {
 	a.registry.addHook(a.pluginName, event, handler)
 }
 
-func (a *pluginAPIImpl) RegisterService(svc ServiceDefinition) {
+func (a *pluginAPIImpl) RegisterBackgroundService(svc ServiceDefinition) {
 	a.registry.addService(a.pluginName, svc)
 }
 

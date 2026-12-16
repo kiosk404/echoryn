@@ -53,13 +53,13 @@ pkg/                        ← internal/, cmd/             公共库被上层�
 
 ## Hivemind 初始化流程
 
-服务启动通过 `InitializerChain` 按序执行（见 `internal/hivemind/initializers.go`）：
+服务启动通过 `kernel.Boot` 执行（见 `internal/hivemind/kernel_boot.go`），插件顺序由 `conf/base.yaml`（+ profile/patch）的 `provides`/`requires` 拓扑排序决定：
 
 ```
-InitInfrastructure → InitGolem → InitLLM → InitMCP → InitAgents → InitPluginLifecycle
+infrastructure → golem → llm → mcp → plugin-framework → loop → agents → plugin-lifecycle
 ```
 
-每个 `InitFunc` 接收共享的 `Dependencies` 结构体，完成后将模块注入其中。
+每个 `InitFunc` 接收 `kernel.Context`：通过 `ctx.Provide(name, impl)` 发布服务、`ctx.Service(name)` 解析依赖，没有共享的 `Dependencies` 结构体。`--profile` 选择 profile，`--dump-config` 打印解析后的插件树。
 
 ## Agents 模块（核心，DDD 分层）
 

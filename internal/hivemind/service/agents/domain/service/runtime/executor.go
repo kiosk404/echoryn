@@ -4,14 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/cloudwego/eino/adk"
 	einoModel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/components/tool"
-	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/entity"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/service/runtime/agentflow"
@@ -19,6 +18,7 @@ import (
 	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/pkg/errno"
 	llmEntity "github.com/kiosk404/echoryn/internal/hivemind/service/llm/domain/entity"
 	llmService "github.com/kiosk404/echoryn/internal/hivemind/service/llm/domain/service"
+	"github.com/kiosk404/echoryn/internal/hivemind/service/plugin"
 	"github.com/kiosk404/echoryn/pkg/logger"
 )
 
@@ -106,6 +106,11 @@ type TurnRequest struct {
 	Messages []*schema.Message
 	Tools    []tool.BaseTool
 
+	// ToolDefs are the policy-filtered plugin tool definitions. Engines that
+	// execute through toolreg (the agentloop engine) use these; the ADK engine
+	// uses the already-adapted Tools slice.
+	ToolDefs []plugin.ToolDefinition
+
 	// LoopDetector is the per-run tool loop detector (circuit-breaker).
 	// When non-nil, tools are wrapped with loop detection guards.
 	// Aligned with OpenClaw's tool-loop-detection.ts
@@ -125,12 +130,17 @@ type TurnRequest struct {
 
 	// SteerCh is the steer channel for injecting sub-agent announcements
 	// into the running ReAct loop. When non-nil, the ChatModel is wrapped
-	// with SteerAwareChatModel which drains this channel before echo LLM call.
+	// with SteerAwareChatModel which drains this channel before each LLM call.
 	//
 	// Aligned with OpenClaw's steer delivery path (queueEmbeddedPiMessage).
 	// Set by executeRun from the AnnounceController's steer channel.
 	// Nil for runs without sub-agent support (no-op passthrough)
 	SteerCh <-chan string
+
+	// Middlewares are eino ADK agent middlewares contributed by plugins
+	// (e.g. the skills middleware backed by adk/middlewares/skill).
+	// They are applied to every ChatModel/tool round of the agent.
+	Middlewares []adk.ChatModelAgentMiddleware
 }
 
 // TurnResult is the output of a successful turn execution.
@@ -149,7 +159,7 @@ type TurnResult struct {
 	// SteerMessages contains all sub-agent result messages that were injected
 	// via the Steer delivery path during this turn. These are system messages
 	// containing TaskCompletionEvent content that the LLM consumed in real-time
-	// but which are NOT captured by the MessageCollector.
+	// but which are NOT part of the ADK output.
 	SteerMessages []*schema.Message
 }
 
@@ -338,9 +348,9 @@ func (te *TurnExecutor) tryCompaction(
 // During streaming, chunks are processed by the StreamMiddlewareChain
 // (response-side: trimToolCallNames, chunkLogger).
 //
-// A MessageCollector is created to capture all intermediate tool_call and
-// tool_result messages generated during the ReAct loop. These are returned
-// in TurnResult.IntermediateMessages for session persistence.
+// The ADK event consumer captures all intermediate tool_call and tool_result
+// messages generated during the ReAct loop. These are returned in
+// TurnResult.IntermediateMessages for session persistence.
 func (te *TurnExecutor) executeSingleAttempt(
 	ctx context.Context,
 	req *TurnRequest,
@@ -350,94 +360,36 @@ func (te *TurnExecutor) executeSingleAttempt(
 	// Aligned with OpenClaw's dropThinkingBlocks + sanitizeToolCallIds + trimNames.
 	messages := te.sanitizers.Apply(req.Messages)
 
-	flowResult, err := te.flowBuilder.Build(ctx, req.Agent, cm, req.Tools, req.LoopDetector, req.SteerCh)
+	flow, err := te.flowBuilder.BuildADK(ctx, req.Agent, cm, req.Tools, req.LoopDetector, req.SteerCh, req.Middlewares)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build agent flow: %w", err)
 	}
 
-	// Create a MessageCollector to capture intermediate tool_call/tool_result
-	// messages from the ReAct loop. These are NOT in the final stream output
-	// but are critical for session history.
-	collector := agentflow.NewMessageCollector()
-
-	// Response-side: attach stream middleware chain to the callback.
-	clb := agentflow.NewReplayChunkCallback(req.EventWriter, collector).
-		WithMiddleware(te.streamMiddleware)
-
-	sr, err := flowResult.Runnable.Stream(ctx, messages,
-		compose.WithCallbacks(clb.Build()),
+	// Drive the ADK runner and translate its events into the runtime's
+	// AgentEvent protocol. The consumer also collects the assistant tool_call
+	// and tool_result messages needed for session persistence.
+	out, err := agentflow.ConsumeADKEvents(
+		flow.Runner.Run(ctx, messages),
+		req.EventWriter,
+		te.streamMiddleware,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("agent flow stream failed: %w", err)
+		return nil, fmt.Errorf("agent flow failed: %w", err)
 	}
-
-	finalMsg, err := collectStreamResult(sr)
-	if err != nil {
-		return nil, err
-	}
-
-	// CRITICAL: Wait for all callback goroutines to finish writing to the
-	// MessageCollector BEFORE reading collector.Messages().
-	//
-	// The callback goroutines (consumeChatModelStream, consumeToolsNodeStream)
-	// run asynchronously and may still be appending messages when the graph-level
-	// stream finishes. Without this Wait(), collector.Messages() may return an
-	// incomplete snapshot — e.g., missing tool_result messages — causing the
-	// session history to contain [assistant(tool_calls), assistant(tool_calls)]
-	// without corresponding tool messages. On the next triggerAgentTurn, this
-	// malformed history triggers DeepSeek HTTP 400:
-	//   "An assistant message with 'tool_calls' must be followed by tool messages"
-	clb.Wait()
 
 	// Collect steer messages that were injected during this turn.
-	// These sub-agent results were consumed by the LLM but NOT captured
-	// by the MessageCollector — they must be returned separately for
-	// session persistence.
+	// These sub-agent results were consumed by the LLM but are not part of
+	// the ADK output — they must be returned separately for session persistence.
 	var steerMessages []*schema.Message
-	if flowResult.SteerModel != nil {
-		steerMessages = flowResult.SteerModel.ConsumedMessages()
+	if flow.SteerModel != nil {
+		steerMessages = flow.SteerModel.ConsumedMessages()
 	}
 
 	return &TurnResult{
-		FinalMessage:         finalMsg,
-		IntermediateMessages: collector.Messages(),
+		FinalMessage:         out.Final,
+		IntermediateMessages: out.Intermediate,
 		SteerMessages:        steerMessages,
 	}, nil
-}
-
-// collectStreamResult reads from the stream and concatenates all message chunks.
-func collectStreamResult(sr *schema.StreamReader[*schema.Message]) (*schema.Message, error) {
-	if sr == nil {
-		return nil, fmt.Errorf("nil stream reader")
-	}
-
-	var chunks []*schema.Message
-	for {
-		msg, err := (*sr).Recv()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("stream recv error: %w", err)
-		}
-		if msg != nil {
-			chunks = append(chunks, msg)
-		}
-	}
-
-	if len(chunks) == 0 {
-		return &schema.Message{
-			Role:    schema.Assistant,
-			Content: "",
-		}, nil
-	}
-
-	finalMsg, err := schema.ConcatMessages(chunks)
-	if err != nil {
-		return nil, fmt.Errorf("failed to concat messages: %w", err)
-	}
-
-	return finalMsg, nil
 }
 
 // ---------------------------------------------------------------------------

@@ -41,7 +41,7 @@ func (m *InMemoryRegistry) RegisterNode(ctx context.Context, info *pb.NodeInfo, 
 
 	// Node only shows skills it actually reports (no global skill injection).
 	// This ensures each node;s InstalledSkills accurately reflects what the Golem node has.
-	logger.Info("[Registry] RegisterNode: incoming InstalledSkills count=%d, enricher=%v",
+	logger.Info("[Registry] RegisterNode: incoming InstalledSkills count=%d",
 		len(info.InstalledSkills))
 	for i, sk := range info.InstalledSkills {
 		logger.Info("[Registry] RegisterNode: incoming skill[%d]: name=%q desc=%s",

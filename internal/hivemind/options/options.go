@@ -18,6 +18,15 @@ type Options struct {
 	// DataDir specifies a custom data directory for all Echoryn state,
 	// When set, the state directory becomes <data-dir>/.echoryn instead of ~/.echoryn.
 	DataDir string `json:"data-dir" mapstructure:"data-dir"`
+
+	// Profile selects the manifest profile under <ConfigDir>/profiles/<profile>.yaml.
+	Profile string `json:"profile" mapstructure:"profile"`
+	// ConfigDir is the directory containing base.yaml, profiles/, patches/.
+	ConfigDir string `json:"config-dir" mapstructure:"config-dir"`
+	// DumpConfig prints the resolved plugin tree and exits without booting.
+	DumpConfig bool `json:"dump-config" mapstructure:"dump-config"`
+	// ReplayFile replays a sessionlog JSONL file and exits without booting.
+	ReplayFile string `json:"replay" mapstructure:"replay"`
 }
 
 func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
@@ -34,6 +43,14 @@ func (o *Options) Flags() (fss cliflag.NamedFlagSets) {
 	fs.StringVar(&o.DataDir, "data-dir", o.DataDir,
 		"Custom data directory for Echoryn state, When set,"+
 			"the state directory becomes <data-dir>/.echoryn instead of ~/.echoryn.")
+	fs.StringVar(&o.Profile, "profile", o.Profile,
+		"Manifest profile to load from <config-dir>/profiles/<profile>.yaml.")
+	fs.StringVar(&o.ConfigDir, "config-dir", o.ConfigDir,
+		"Manifest directory (default: $ECHORYN_CONFIG_DIR, then <exe>/conf, then ./conf).")
+	fs.BoolVar(&o.DumpConfig, "dump-config", o.DumpConfig,
+		"Print the resolved plugin tree and exit.")
+	fs.StringVar(&o.ReplayFile, "replay", o.ReplayFile,
+		"Replay a sessionlog JSONL file (derived messages) and exit.")
 	return fss
 }
 
@@ -45,6 +62,8 @@ func NewOptions() *Options {
 		PluginOptions:           genericoptions.NewPluginsOptions(),
 		MCPOptions:              NewMCPOptions(),
 		GolemOptions:            &GolemOptions{DevMode: false},
+		Profile:                 "default",
+		ConfigDir:               "",
 	}
 }
 

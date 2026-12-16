@@ -3,10 +3,9 @@ package service
 import (
 	"context"
 
-	"github.com/cloudwego/eino/schema"
+	loopcontract "github.com/kiosk404/echoryn/internal/hivemind/kernel/contracts/loop"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/entity"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/repo"
-	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/service/runtime"
 )
 
 // agentServiceImpl implements the AgentService interface.
@@ -14,17 +13,20 @@ type agentServiceImpl struct {
 	agentRepo   repo.AgentRepository
 	sessionRepo repo.SessionRepository
 	runRepo     repo.RunRepository
-	runner      *runtime.AgentRunner
+
+	// loop is the domain-free execution surface. Run/Abort/LastRunID all go
+	// through it, so this service never depends on the concrete AgentRunner.
+	loop loopcontract.Service
 }
 
 func NewAgentService(agentRepo repo.AgentRepository,
 	sessionRepo repo.SessionRepository,
-	runRepo repo.RunRepository, runner *runtime.AgentRunner) AgentService {
+	runRepo repo.RunRepository, loop loopcontract.Service) AgentService {
 	return &agentServiceImpl{
 		agentRepo:   agentRepo,
 		sessionRepo: sessionRepo,
 		runRepo:     runRepo,
-		runner:      runner,
+		loop:        loop,
 	}
 }
 
@@ -60,8 +62,8 @@ func (a agentServiceImpl) DeleteSession(ctx context.Context, id string) error {
 	return a.sessionRepo.Delete(ctx, id)
 }
 
-func (a agentServiceImpl) Run(ctx context.Context, req *runtime.RunRequest) (*schema.StreamReader[*entity.AgentEvent], error) {
-	return a.runner.Run(ctx, req)
+func (a agentServiceImpl) Run(ctx context.Context, req loopcontract.RunRequest) (loopcontract.Stream, error) {
+	return a.loop.Run(ctx, req)
 }
 
 func (a agentServiceImpl) GetRun(ctx context.Context, id string) (*entity.Run, error) {
@@ -73,9 +75,9 @@ func (a agentServiceImpl) ListRunsBySession(ctx context.Context, sessionID strin
 }
 
 func (a agentServiceImpl) AbortRun(ctx context.Context, runID string) error {
-	return a.runner.Abort(ctx, runID)
+	return a.loop.Abort(ctx, runID)
 }
 
 func (a agentServiceImpl) LastRunID(sessionID string) string {
-	return a.runner.LastRunID(sessionID)
+	return a.loop.LastRunID(sessionID)
 }

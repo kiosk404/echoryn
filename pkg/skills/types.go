@@ -13,14 +13,17 @@ type Skill struct {
 	// Description describes what the skill does and when to use it.
 	Description string `json:"description" yaml:"description"`
 
+	// Context/Agent/Model are the eino ADK skill spec extensions: they let a skill
+	// declare which sub-agent and model should execute it.
+	Context string `json:"context,omitempty" yaml:"context,omitempty"`
+	Agent   string `json:"agent,omitempty" yaml:"agent,omitempty"`
+	Model   string `json:"model,omitempty" yaml:"model,omitempty"`
+
 	// Path is the absolute path to the skill directory.
 	Path string `json:"path"`
 
 	// Content is the full markdown body (loaded on demand).
 	Content string `json:"-"`
-
-	// Files are additional files bundled with the skill.
-	Files []SkillFile `json:"files,omitempty"`
 
 	// Source indicates where the skill was loaded from.
 	Source SkillSource `json:"source"`
@@ -28,28 +31,6 @@ type Skill struct {
 	// LoadedAt is when the skill was loaded.
 	LoadedAt time.Time `json:"loaded_at"`
 }
-
-// SkillFile represents an additional file bundled with a skill.
-type SkillFile struct {
-	// RelPath is the path relative to skill directory.
-	RelPath string `json:"rel_path"`
-
-	// AbsPath is the absolute filesystem path
-	AbsPath string `json:"abs_path"`
-
-	// Type indicates the file category
-	Type FileType `json:"type"`
-}
-
-// FileType categorizes bundled files.
-type FileType string
-
-const (
-	FileTypeScript    FileType = "script"    // executable scripts (scripts/)
-	FileTypeReference FileType = "reference" // documentation (references/)
-	FileTypeAsset     FileType = "asset"     // templates, icons, etc (assets/)
-	FileTypeOther     FileType = "other"     // uncategorized files
-)
 
 // SkillSource indicates where a skill was loaded from.
 type SkillSource string
@@ -85,6 +66,12 @@ type Frontmatter struct {
 	Name        string `json:"name" yaml:"name"`
 	Description string `json:"description" yaml:"description"`
 
+	// eino ADK skill spec extensions (aligned with Anthropic + agentskills.io,
+	// with the CloudWeGo enhancement for per-skill agent/model routing).
+	Context string `json:"context,omitempty" yaml:"context,omitempty"`
+	Agent   string `json:"agent,omitempty" yaml:"agent,omitempty"`
+	Model   string `json:"model,omitempty" yaml:"model,omitempty"`
+
 	// Optional fields
 	Version      string   `json:"version,omitempty" yaml:"version,omitempty"`
 	Author       string   `json:"author,omitempty" yaml:"author,omitempty"`
@@ -117,19 +104,12 @@ func (f *Frontmatter) Validate() error {
 type SkillMetadata struct {
 	Name         string      `json:"name"`
 	Description  string      `json:"description"`
+	Context      string      `json:"context,omitempty"`
+	Agent        string      `json:"agent,omitempty"`
+	Model        string      `json:"model,omitempty"`
 	Source       SkillSource `json:"source"`
 	Path         string      `json:"path"`
 	Capabilities []string    `json:"capabilities,omitempty"`
-}
-
-// ToMetaData extracts lightweight metadata from a full skill.
-func (s *Skill) ToMetaData() SkillMetadata {
-	return SkillMetadata{
-		Name:        s.Name,
-		Description: s.Description,
-		Source:      s.Source,
-		Path:        s.Path,
-	}
 }
 
 // SkillMDPath returns the path to SKILL.md within the skill directory.

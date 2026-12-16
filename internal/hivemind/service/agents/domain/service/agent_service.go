@@ -3,9 +3,8 @@ package service
 import (
 	"context"
 
-	"github.com/cloudwego/eino/schema"
+	loopcontract "github.com/kiosk404/echoryn/internal/hivemind/kernel/contracts/loop"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/entity"
-	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/service/runtime"
 )
 
 // AgentService is the application-level service interface for agent management and execution.
@@ -32,8 +31,9 @@ type AgentService interface {
 	// --- Run Execution ---
 
 	// Run starts an agent execution and returns a streaming event reader.
-	// Events are consumed via sr.Recv() until io.EOF is received.
-	Run(ctx context.Context, req *runtime.RunRequest) (*schema.StreamReader[*entity.AgentEvent], error)
+	// The stream carries domain-free loop DTO events, so callers (HTTP/SSE,
+	// IM gateway) depend on the loop contract instead of the concrete runner.
+	Run(ctx context.Context, req loopcontract.RunRequest) (loopcontract.Stream, error)
 
 	// GetRun retrieves the details of a previously started run.
 	GetRun(ctx context.Context, id string) (*entity.Run, error)

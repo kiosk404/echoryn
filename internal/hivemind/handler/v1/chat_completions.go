@@ -6,12 +6,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cloudwego/eino/schema"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	loopcontract "github.com/kiosk404/echoryn/internal/hivemind/kernel/contracts/loop"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/entity"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/service"
-	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/service/runtime"
 	llmEntity "github.com/kiosk404/echoryn/internal/hivemind/service/llm/domain/entity"
 	llmService "github.com/kiosk404/echoryn/internal/hivemind/service/llm/domain/service"
 	"github.com/kiosk404/echoryn/internal/pkg/core"
@@ -89,7 +88,7 @@ func (h *ChatCompletionsHandler) Handle(c *gin.Context) {
 	}
 
 	// Build RunRequest.
-	runReq := &runtime.RunRequest{
+	runReq := loopcontract.RunRequest{
 		AgentID:   agentID,
 		SessionID: sessionID,
 		Input:     userInput,
@@ -126,7 +125,7 @@ func (h *ChatCompletionsHandler) Handle(c *gin.Context) {
 // to onAgentEvent and emits SSE data chunks with "chat.completion.chunk" objects.
 func (h *ChatCompletionsHandler) handleStream(
 	c *gin.Context,
-	sr *schema.StreamReader[*entity.AgentEvent],
+	sr loopcontract.Stream,
 	completionID, model string,
 ) {
 	// Set SSE headers.
@@ -163,13 +162,13 @@ func (h *ChatCompletionsHandler) handleStream(
 		}
 
 		switch event.Type {
-		case entity.EventTextDelta:
+		case loopcontract.EventTextDelta:
 			h.writeSSEChunk(w, completionID, model, created, &ChatMessageDelta{
 				Content: event.Delta,
 			}, nil, nil)
 			w.Flush()
 
-		case entity.EventToolCallStart:
+		case loopcontract.EventToolCallStart:
 			if event.ToolCall != nil {
 				delta := &ChatMessageDelta{
 					ToolCalls: []ToolCallChunk{{
@@ -187,7 +186,7 @@ func (h *ChatCompletionsHandler) handleStream(
 				toolCallIndex++
 			}
 
-		case entity.EventDone:
+		case loopcontract.EventDone:
 			if event.Usage != nil {
 				lastUsage = &ChatCompletionUsage{
 					PromptTokens:     event.Usage.PromptTokens,
@@ -196,7 +195,7 @@ func (h *ChatCompletionsHandler) handleStream(
 				}
 			}
 
-		case entity.EventError:
+		case loopcontract.EventError:
 			// Send error as a text delta so the client sees it.
 			h.writeSSEChunk(w, completionID, model, created, &ChatMessageDelta{
 				Content: "\n[Error: " + event.Error + "]",
@@ -221,7 +220,7 @@ func (h *ChatCompletionsHandler) handleStream(
 // to complete, then builds a single chat.completion response.
 func (h *ChatCompletionsHandler) handleNonStream(
 	c *gin.Context,
-	sr *schema.StreamReader[*entity.AgentEvent],
+	sr loopcontract.Stream,
 	completionID, model string,
 ) {
 	var content strings.Builder
@@ -241,10 +240,10 @@ func (h *ChatCompletionsHandler) handleNonStream(
 		}
 
 		switch event.Type {
-		case entity.EventTextDelta:
+		case loopcontract.EventTextDelta:
 			content.WriteString(event.Delta)
 
-		case entity.EventToolCallStart:
+		case loopcontract.EventToolCallStart:
 			if event.ToolCall != nil {
 				toolCalls = append(toolCalls, ToolCallChunk{
 					Index: toolCallIndex,
@@ -258,7 +257,7 @@ func (h *ChatCompletionsHandler) handleNonStream(
 				toolCallIndex++
 			}
 
-		case entity.EventDone:
+		case loopcontract.EventDone:
 			if event.Usage != nil {
 				usage = &ChatCompletionUsage{
 					PromptTokens:     event.Usage.PromptTokens,
@@ -267,7 +266,7 @@ func (h *ChatCompletionsHandler) handleNonStream(
 				}
 			}
 
-		case entity.EventError:
+		case loopcontract.EventError:
 			lastErr = event.Error
 		}
 	}

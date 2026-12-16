@@ -5,9 +5,11 @@ import (
 
 	"github.com/jinzhu/copier"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/llm/domain/entity"
-	"github.com/kiosk404/echoryn/internal/pkg"
 	"github.com/kiosk404/echoryn/pkg/logger"
 )
+
+// logModule is the logger module name for LLM service logs.
+const logModule = "LLM"
 
 // ModelMetaConf holds the static metadata configuration for model providers.
 // organized as a two-level map: provider -> model_name -> model_meta
@@ -35,14 +37,14 @@ func (c *ModelMetaConf) GetModelMeta(modelClass entity.ModelClass, modelName str
 
 	modelMeta, ok := modelName2Meta[modelName]
 	if ok {
-		logger.InfoX(pkg.LLMModel, "get model meta for model class %v and model name %v", modelClass, modelName)
+		logger.InfoX(logModule, "get model meta for model class %v and model name %v", modelClass, modelName)
 		return deepCopyModelMeta(&modelMeta)
 	}
 
 	const defaultKey = "default"
 	modelMeta, ok = modelName2Meta[defaultKey]
 	if ok {
-		logger.InfoX(pkg.LLMModel, "use default model meta for model class %v and model name %v", modelClass, modelName)
+		logger.InfoX(logModule, "use default model meta for model class %v and model name %v", modelClass, modelName)
 		return deepCopyModelMeta(&modelMeta)
 	}
 

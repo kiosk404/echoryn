@@ -4,7 +4,6 @@ package spinner
 import (
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -19,13 +18,16 @@ var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 type TickMsg struct{}
 
 // SpinnerModel represents a loading spinner.
+//
+// The model is driven by the bubbletea update loop, which is single-goroutine;
+// it therefore carries no mutex (a mutex here would be copied by the value
+// receivers below and provide no real protection).
 type SpinnerModel struct {
 	frame     int
 	startTime time.Time
 	running   bool
 	text      string
 	thought   string
-	mu        sync.Mutex
 }
 
 // NewSpinner creates a new spinner.
@@ -95,8 +97,6 @@ func (s SpinnerModel) View() string {
 
 // Start starts the spinner animation.
 func (s *SpinnerModel) Start() tea.Cmd {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.running = true
 	s.startTime = time.Now()
 	return tea.Tick(80*time.Millisecond, func(t time.Time) tea.Msg {
@@ -106,22 +106,16 @@ func (s *SpinnerModel) Start() tea.Cmd {
 
 // Stop stops the spinner.
 func (s *SpinnerModel) Stop() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.running = false
 }
 
 // SetText sets the spinner text.
 func (s *SpinnerModel) SetText(text string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.text = text
 }
 
 // SetThought sets the thought text (shown in warning color).
 func (s *SpinnerModel) SetThought(thought string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.thought = thought
 }
 

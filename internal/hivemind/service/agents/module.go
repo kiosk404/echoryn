@@ -3,6 +3,8 @@ package agents
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/entity"
@@ -131,14 +133,6 @@ func (c *Config) Complete() CompletedConfig {
 	return CompletedConfig{c}
 }
 
-// Dependencies holds the external modules required by the Agents module.
-type Dependencies struct {
-	LLM          *llm.Module
-	Plugins      *plugin.Framework
-	MCP          mcp.Manager // MCP tool provider (maybe nil if no MCP servers configured)
-	ToolsOptions genericoptions.ToolsOptions
-}
-
 // ensureDefaultAgent checks if the default "main" agent exists in the store;
 // if not, it auto-creates one with the system's default model binding.
 //
@@ -216,20 +210,52 @@ func (m *Module) Close() error {
 	return nil
 }
 
-// New creates and initializes the Agents module from a completed config.
-func (c CompletedConfig) New(ctx context.Context, deps Dependencies) (*Module, error) {
-	logger.Info("[Agents] creating Agents module...")
+// Runtime bundles the storage layer and the loop runner. The loop plugin builds
+// it and publishes it as a service; Agents consumes it to build the application
+// service layer. This is the L3 seam that separates "loop + storage" from
+// "agent application service".
+type Runtime struct {
+	AgentStore    repo.AgentRepository
+	SessionStore  repo.SessionRepository
+	RunStore      repo.RunRepository
+	SubAgentStore subagent.Registry
+	Runner        *runtime.AgentRunner
+	BoltDB        *boltdbStore.DB
+}
 
-	if deps.LLM == nil {
+// NewRuntime builds the storage layer and the loop runner from explicit
+// dependencies. It performs no application-service wiring; that is New's job.
+func NewRuntime(
+	ctx context.Context,
+	c CompletedConfig,
+	llmMod *llm.Module,
+	plugins *plugin.Framework,
+	mcpMgr mcp.Manager,
+	toolsOptions genericoptions.ToolsOptions,
+) (*Runtime, error) {
+	if llmMod == nil {
 		return nil, fmt.Errorf("LLM module dependency is required")
 	}
-	if deps.Plugins == nil {
+	if plugins == nil {
 		return nil, fmt.Errorf("plugin framework dependency is required")
 	}
 
-	// Resolve paths from the centralized ~/.echoryn state directory
+	// Resolve paths from the centralized ~/.echoryn state directory.
 	boltDBPath := paths.ResolveSessionStorePath(c.AgentID)
 	workspaceDir := paths.ResolveWorkspaceDir(c.AgentID, "")
+
+	// Sessionlog dual-write directory. Only enabled for the persistent store:
+	// an in-memory session would diverge from a persisted journal across
+	// restarts. ResolveStateDir does not create anything; the journal creates
+	// the directory on the first persisted turn.
+	sessionLogDir := ""
+	if c.StoreType == "boltdb" {
+		if stateDir := paths.ResolveStateDir(); stateDir != "" {
+			sessionLogDir = filepath.Join(stateDir, "session-logs")
+		} else {
+			logger.Warn("[Agents] sessionlog disabled: state directory unavailable")
+		}
+	}
 
 	// Infrastructure layer: select store backend.
 	var (
@@ -263,16 +289,16 @@ func (c CompletedConfig) New(ctx context.Context, deps Dependencies) (*Module, e
 	// Bootstrap: ensure the default agent exists in the store.
 	// On a fresh deployment the BoltDB is empty — without this step, the first
 	// request referencing "main" would fail with "agent not found".
-	ensureDefaultAgent(ctx, agentStore, deps.LLM, c.AgentID)
+	ensureDefaultAgent(ctx, agentStore, llmMod, c.AgentID)
 
-	// Runtime: AgentRunner with all dependencies.
+	// Loop runner with all dependencies.
 	runner := runtime.NewAgentRunner(
 		agentStore,
 		sessionStore,
 		runStore,
-		deps.LLM,
-		deps.Plugins,
-		deps.MCP,
+		llmMod,
+		plugins,
+		mcpMgr,
 		runtime.AgentRunnerConfig{
 			RunTimeout:          c.RunTimeout,
 			MaxRetries:          c.MaxRetries,
@@ -281,35 +307,72 @@ func (c CompletedConfig) New(ctx context.Context, deps Dependencies) (*Module, e
 			KeepRecentTurns:     c.KeepRecentTurns,
 			LoopDetection:       c.LoopDetection.toToolloopConfig(),
 			WorkspaceDir:        workspaceDir,
-			ToolsOptions:        deps.ToolsOptions,
+			SessionLogDir:       sessionLogDir,
+			LoopEngine:          os.Getenv("ECHORYN_LOOP_ENGINE"),
+			ToolsOptions:        toolsOptions,
 		},
 	)
 
-	// Application service layer.
-	svc := service.NewAgentService(agentStore, sessionStore, runStore, runner)
+	return &Runtime{
+		AgentStore:    agentStore,
+		SessionStore:  sessionStore,
+		RunStore:      runStore,
+		SubAgentStore: subAgentStore,
+		Runner:        runner,
+		BoltDB:        boltDB,
+	}, nil
+}
+
+// New creates and initializes the Agents module from explicit dependencies.
+//
+// When rt is provided (kernel plugin tree), it is used as-is; otherwise the
+// runtime is built here (legacy InitializerChain path). Dependencies are now
+// positional — the former Dependencies struct has been removed so callers
+// resolve each dependency from the kernel service registry.
+func (c CompletedConfig) New(
+	ctx context.Context,
+	llmMod *llm.Module,
+	plugins *plugin.Framework,
+	mcpMgr mcp.Manager,
+	toolsOptions genericoptions.ToolsOptions,
+	rt *Runtime,
+) (*Module, error) {
+	logger.Info("[Agents] creating Agents module...")
+
+	if rt == nil {
+		var err error
+		rt, err = NewRuntime(ctx, c, llmMod, plugins, mcpMgr, toolsOptions)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// Application service layer. It depends on the domain-free loop contract,
+	// not on the concrete runner.
+	svc := service.NewAgentService(rt.AgentStore, rt.SessionStore, rt.RunStore, runtime.NewLoopAdapter(rt.Runner))
+
 	// SubAgent manager (Controller pattern) — now using the independent subagent package.
 	obs := observer.New(observer.DefaultConfig())
 	if err := obs.Start(); err != nil {
 		logger.Warn("[Agents] failed to start SubAgent observer: %v", err)
 	}
 
-	// SubAgent manager (Controller pattern) - now using the independent subagent package.
-	subAgentMgr := subagent.NewManager(subAgentStore, agentStore, sessionStore, subagent.DefaultConfig(), obs)
+	subAgentMgr := subagent.NewManager(rt.SubAgentStore, rt.AgentStore, rt.SessionStore, subagent.DefaultConfig(), obs)
 
 	// Break the circular dependency: Runner needs SubAgentManager for
 	// Active Run tracking (MarkRunActive/Idle) and announce queue draining.
 	// K8S analogy: post-start injection after all controllers are created.
-	runner.SetSubAgentManager(subAgentMgr)
+	rt.Runner.SetSubAgentManager(subAgentMgr)
 
-	logger.Info("[Agents] Agents module initialized (store=%s, timeout=%s, retries=%d, history_limit=%d, compaction_threshold=%.1f, workspace=%s)",
-		c.StoreType, c.RunTimeout, c.MaxRetries, c.MaxHistoryTurns, c.CompactionThreshold, workspaceDir)
+	logger.Info("[Agents] Agents module initialized (timeout=%s, retries=%d, history_limit=%d, compaction_threshold=%.1f)",
+		c.RunTimeout, c.MaxRetries, c.MaxHistoryTurns, c.CompactionThreshold)
 
 	return &Module{
 		Service:         svc,
-		Runner:          runner,
+		Runner:          rt.Runner,
 		SubAgentManager: subAgentMgr,
 		Observer:        obs,
-		SessionRepo:     sessionStore,
-		boltDB:          boltDB,
+		SessionRepo:     rt.SessionStore,
+		boltDB:          rt.BoltDB,
 	}, nil
 }

@@ -121,7 +121,8 @@ func messageForError(err error) string {
 // commands.
 func StandardErrorMessage(err error) (string, bool) {
 	if debugErr, ok := err.(debugError); ok {
-		logger.Info(debugErr.DebugError())
+		msg, args := debugErr.DebugError()
+		logger.Info("%s", fmt.Sprintf(msg, args...))
 	}
 	var t *url.Error
 	if errors.As(err, &t) {

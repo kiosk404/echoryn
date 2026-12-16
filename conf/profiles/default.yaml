@@ -1,0 +1,5 @@
+# Default profile: inherit base.yaml unchanged.
+#
+# Profiles may add new plugin IDs (e.g. a different loop implementation) and
+# override config; see spec/02-migration-plan.md §3.6.
+plugins: []

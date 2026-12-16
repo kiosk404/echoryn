@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/kiosk404/echoryn/internal/hivemind/kernel"
 	"github.com/kiosk404/echoryn/internal/hivemind/service/agents/domain/service/runtime/prompt"
 	"github.com/kiosk404/echoryn/pkg/logger"
 )
@@ -24,6 +25,7 @@ type Framework struct {
 	slotConfig     SlotConfig
 	factories      map[string]registeredFactory
 	promptPipeLine *prompt.Pipeline
+	kernelCtx      kernel.Context
 }
 
 // registeredFactory pairs a PluginFactory with its Definition and args.
@@ -41,6 +43,10 @@ type Config struct {
 
 	// RuntimeAPI provides plugins access to core modules.
 	RuntimeAPI RuntimeAPI
+
+	// KernelCtx is the kernel context shared with plugins. When nil, Complete
+	// creates a fresh root context.
+	KernelCtx kernel.Context
 }
 
 // CompletedConfig is the validated and completed framework configuration.
@@ -53,6 +59,12 @@ func (c *Config) Complete() CompletedConfig {
 	if c.SlotConfig == nil {
 		c.SlotConfig = make(SlotConfig)
 	}
+	if c.KernelCtx == nil {
+		c.KernelCtx = kernel.NewContext()
+	}
+	if c.RuntimeAPI == nil {
+		c.RuntimeAPI = NewRuntimeAPI(c.KernelCtx, nil)
+	}
 	return CompletedConfig{c}
 }
 
@@ -64,6 +76,7 @@ func (c CompletedConfig) New() *Framework {
 		handle:     handle,
 		slotConfig: c.SlotConfig,
 		factories:  make(map[string]registeredFactory),
+		kernelCtx:  c.KernelCtx,
 	}
 }
 
@@ -129,7 +142,11 @@ func (f *Framework) Init() error {
 
 		// Step 4: Call InitPlugin.Init() if implemented.
 		if initP, ok := p.(InitPlugin); ok {
-			api := newPluginAPI(f.registry, p.Name(), f.promptPipeLine)
+			// Each plugin gets its own child scope: services/events it registers
+			// through the context roll back with the plugin, and a stray
+			// Close() can only tear down that scope, never the shared root.
+			pluginCtx := f.kernelCtx.Child("plugin:" + p.Name())
+			api := newPluginAPI(pluginCtx, f.registry, p.Name(), f.promptPipeLine)
 			if err := initP.Init(api); err != nil {
 				return fmt.Errorf("plugin %q Init() failed: %w", def.ID, err)
 			}
@@ -221,7 +238,7 @@ func (f *Framework) Start(ctx context.Context) error {
 	}
 
 	// Fire ServerStart hook.
-	if err := FireHooks(ctx, f.registry, HookServerStart, nil); err != nil {
+	if err := f.fireHook(ctx, HookServerStart, nil); err != nil {
 		logger.Warn("[Plugin] server_start hook error: %v", err)
 	}
 
@@ -231,7 +248,7 @@ func (f *Framework) Start(ctx context.Context) error {
 // Stop stops all plugin services and fires the ServerStop hook.
 func (f *Framework) Stop(ctx context.Context) error {
 	// Fire ServerStop hook.
-	if err := FireHooks(ctx, f.registry, HookServerStop, nil); err != nil {
+	if err := f.fireHook(ctx, HookServerStop, nil); err != nil {
 		logger.Warn("[Plugin] server_stop hook error: %v", err)
 	}
 
@@ -258,6 +275,19 @@ func (f *Framework) Stop(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// fireHook dispatches a legacy HookEvent through the registry (existing
+// behaviour) and mirrors it onto the kernel event bus so new-style listeners
+// registered via ctx.On can observe the same lifecycle without changing plugins.
+func (f *Framework) fireHook(ctx context.Context, ev HookEvent, data any) error {
+	err := FireHooks(ctx, f.registry, ev, data)
+	if f.kernelCtx != nil {
+		if name := mapHookEvent(ev); name != "" {
+			f.kernelCtx.Emit(ctx, name, data)
+		}
+	}
+	return err
 }
 
 // --- Accessors ---
